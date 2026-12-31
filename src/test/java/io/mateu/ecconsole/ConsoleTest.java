@@ -165,12 +165,14 @@ class ConsoleTest {
         ANSWER.put("bookings", 409);
         var refused = call("POST", "/installations/bookings/processes/op%201/cancel", ana);
         assertThat(refused.statusCode()).isEqualTo(409); assertThat(refused.body()).contains("It is COMPLETED");
+        ANSWER.put("bookings", 504);
+        assertThat(call("POST", "/installations/bookings/processes/op%201/cancel", ana).body()).contains("\"done\":null").contains("may have done it");
         ANSWER.put("bookings", 0);
         var silent = call("POST", "/installations/bookings/processes/op%201/cancel", ana);
         assertThat(silent.statusCode()).isEqualTo(502); assertThat(silent.body()).contains("\"done\":null").contains("may have done it");
         var history = JSON.readTree(call("GET", "/installations/bookings/processes/op%201/operations", ana).body());
-        assertThat(history).hasSize(3); assertThat(history.get(0).path("subject").asString()).isEqualTo("user-ana");
-        assertThat(history.get(0).path("answer").isNull()).isTrue(); assertThat(history.get(1).path("answer").asInt()).isEqualTo(409); assertThat(history.get(2).path("answer").asInt()).isEqualTo(202);
+        assertThat(history).hasSize(4); assertThat(history.get(0).path("subject").asString()).isEqualTo("user-ana");
+        assertThat(history.get(0).path("answer").isNull()).isTrue(); assertThat(history.get(1).path("answer").asInt()).isEqualTo(504); assertThat(history.get(2).path("answer").asInt()).isEqualTo(409); assertThat(history.get(3).path("answer").asInt()).isEqualTo(202);
         assertThat(call("POST", "/installations/bookings/processes/unknown/cancel", ana).statusCode()).isEqualTo(404);
         assertThat(call("POST", "/installations/other/processes/x/cancel", token(Map.of("*", List.of("view", "cancel")))).statusCode()).isEqualTo(404);
     }

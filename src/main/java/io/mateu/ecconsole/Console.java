@@ -77,7 +77,9 @@ public class Console {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You may not " + action + " processes of " + installation);
         long id = operations.asked(who.getName(), installation, processId, action);
         var answer = installations.post(place, action, token(who));
-        var outcome = answer.status() != null ? new Outcome(answer.ok(), answer.status(), answer.ok() ? "Accepted by " + installation : reason(answer))
+        // a fault, of the installation or of something in between, does not say whether it was done
+        var outcome = answer.status() != null && answer.status() >= 500 ? new Outcome(null, answer.status(), installation + " failed with HTTP " + answer.status() + ": it may have done it. Look at the process before asking again.")
+            : answer.status() != null ? new Outcome(answer.ok(), answer.status(), answer.ok() ? "Accepted by " + installation : reason(answer))
             : answer.sent() ? new Outcome(null, null, installation + " did not answer: it may have done it. Look at the process before asking again.")
             : new Outcome(false, null, installation + " cannot be reached: nothing was done.");
         operations.answered(id, outcome.status(), outcome.detail());
