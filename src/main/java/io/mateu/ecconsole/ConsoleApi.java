@@ -46,6 +46,14 @@ public class ConsoleApi {
         return ResponseEntity.status(outcome.status() == null ? 502 : outcome.status()).body(outcome);
     }
 
+    /** The same operation on several. 200 says that each one has its answer, not that they were done. */
+    @PostMapping("/operations/{action:cancel|pause|resume|retry|restart}")
+    List<Console.Result> operate(Authentication who, @PathVariable String action, @RequestBody List<Console.Target> processes) {
+        if (processes.stream().anyMatch(p -> p == null || p.installation() == null || p.processId() == null))
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST, "Each one needs its installation and its processId");
+        return console.operate(who, processes, action);
+    }
+
     private static Map<String, String> attributes(List<String> asked) {
         var all = new TreeMap<String, String>();
         for (var one : asked == null ? List.<String>of() : asked) {

@@ -16,6 +16,9 @@ import tools.jackson.databind.json.JsonMapper;
 @Service
 public class Console {
     public static final Set<String> ACTIONS = Set.of("cancel", "pause", "resume", "retry", "restart");
+    public static final int MAX_TARGETS = 200;
+    private static final int AT_ONCE = 8;
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(Console.class);
     static final Set<String> PARTS = Set.of("", "steps", "logs");
 
     /** @param done whether the installation accepted it; null: it did not answer and may have got it */
@@ -66,7 +69,8 @@ public class Console {
     }
 
     public List<OperationLog.Entry> history(Authentication who, String installation, String processId) {
-        visible(who, installation, processId);
+        // also of one that is no longer in the list
+        if (!properties.installations().containsKey(installation) || !may(who, "view", installation)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No such process");
         return operations.of(installation, processId);
     }
 
@@ -75,7 +79,7 @@ public class Console {
         var place = visible(who, installation, processId);
         if (!may(who, action, installation))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You may not " + action + " processes of " + installation);
-        long id = operations.asked(who.getName(), installation, processId, action);
+        long id = operations.asked(who.getName(), person(who), installation, processId, action);
         var answer = installations.post(place, action, token(who));
         // a fault, of the installation or of something in between, does not say whether it was done
         var outcome = answer.status() != null && answer.status() >= 500 ? new Outcome(null, answer.status(), installation + " failed with HTTP " + answer.status() + ": it may have done it. Look at the process before asking again.")
@@ -84,6 +88,38 @@ public class Console {
             : new Outcome(false, null, installation + " cannot be reached: nothing was done.");
         operations.answered(id, outcome.status(), outcome.detail());
         return outcome;
+    }
+
+    /** @param outcome what {@link #operate} said of it, its refusals too */
+    public record Result(String installation, String processId, Outcome outcome) {}
+    public record Target(String installation, String processId) {}
+
+    /** The same operation on several, each with its own check, its own note and its own answer: one that fails stops no other. */
+    public List<Result> operate(Authentication who, List<Target> targets, String action) {
+        if (targets.size() > MAX_TARGETS) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "At most " + MAX_TARGETS + " at once");
+        var expires = ((JwtAuthenticationToken) who).getToken().getExpiresAt();
+        var until = expires == null ? java.time.Instant.MAX : expires.minusSeconds(2); // later, the installation would refuse the token
+        var turns = new java.util.concurrent.Semaphore(AT_ONCE);
+        try (var each = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var asked = targets.stream().distinct().map(t -> each.submit(() -> {
+                turns.acquire();
+                try {
+                    if (java.time.Instant.now().isAfter(until)) return new Result(t.installation(), t.processId(), new Outcome(false, null, "Not sent: the ones before took too long. Ask again."));
+                    return new Result(t.installation(), t.processId(), operate(who, t.installation(), t.processId(), action));
+                }
+                catch (ResponseStatusException e) { return new Result(t.installation(), t.processId(), new Outcome(false, e.getStatusCode().value(), e.getReason())); }
+                catch (RuntimeException e) { // the console's own fault, after or before sending it
+                    log.warn("{} {}/{}", action, t.installation(), t.processId(), e);
+                    return new Result(t.installation(), t.processId(), new Outcome(null, null, "The console failed: it may have been done. Look at the process before asking again."));
+                } finally { turns.release(); }
+            })).toList();
+            var all = new ArrayList<Result>();
+            for (var one : asked) all.add(one.get());
+            return all;
+        } catch (InterruptedException | java.util.concurrent.ExecutionException e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     /** One that is not in the list, or that the caller may not see, does not exist for them. */
@@ -100,6 +136,11 @@ public class Console {
                 if (problem.path(field).isString() && !problem.path(field).asString().isBlank()) return problem.path(field).asString();
         } catch (JacksonException | IllegalArgumentException e) { /* not a problem document */ }
         return "Refused with HTTP " + answer.status();
+    }
+
+    private static String person(Authentication who) {
+        var name = ((JwtAuthenticationToken) who).getToken().getClaimAsString("name");
+        return name == null ? null : name.substring(0, Math.min(80, name.length()));
     }
 
     private static String token(Authentication who) { return ((JwtAuthenticationToken) who).getToken().getTokenValue(); }

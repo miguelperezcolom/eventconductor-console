@@ -1,12 +1,12 @@
 package io.mateu.ecconsole;
 
-import java.io.IOException;
 import java.net.ConnectException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.*;
 import org.springframework.stereotype.Component;
 
 /** Speaks with the REST API of the installation that owns a process, with the caller's own token. */
@@ -39,12 +39,15 @@ public class Installations {
         var request = HttpRequest.newBuilder(URI.create(base + "/workflow/api/processes/" + id + (part.isEmpty() ? "" : "/" + part)))
             .timeout(Duration.ofSeconds(15)).header("Authorization", "Bearer " + token).header("Accept", "application/json, application/problem+json")
             .method(method, HttpRequest.BodyPublishers.noBody()).build();
+        var answer = http.sendAsync(request, HttpResponse.BodyHandlers.ofString());
         try {
-            var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            // the timeout of the request ends with the headers: this one covers the body too
+            var response = answer.get(20, TimeUnit.SECONDS);
             return new Answer(response.statusCode(), response.body(), true);
-        } catch (ConnectException | HttpConnectTimeoutException e) {
-            return new Answer(null, null, false);
-        } catch (IOException e) {
+        } catch (ExecutionException e) {
+            return new Answer(null, null, !(e.getCause() instanceof ConnectException || e.getCause() instanceof HttpConnectTimeoutException));
+        } catch (TimeoutException e) {
+            answer.cancel(true);
             return new Answer(null, null, true);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

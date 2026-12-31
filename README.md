@@ -27,10 +27,14 @@ People and permissions come from [Modux Access](https://github.com/miguelperezco
 `pause`, `resume`, `retry`, `restart`) is granted for one installation, `ec:bookings`, or for all, `*`. To operate, `view` is needed too.
 
 The console and the installations accept the same token, so they share an audience. Each installation must check the
-permission for its own name as well; [the one of the demo](demo/ec/src/main/java/demo/EcApp.java) shows how. The ready-made images of
-EventConductor know roles but not these permissions, so for now that needs an application of your own.
+permission for its own name as well:
 
-The console notes who asked for each operation, when, and what the installation answered. An operation that cannot be noted is not sent.
+- The orchestrator image does it from EventConductor 2.64.0, with
+  [`workflow.modux-access.*`](https://eventconductor.mateu.io/reference/configuration/#people-and-permissions-from-modux-access):
+  its name, and the same keys, issuer and audience that the console has.
+- An application of your own does it as [the one of the demo](demo/ec/src/main/java/demo/EcApp.java).
+
+The console notes who asked for each operation, with their name and their identifier in the identity provider, when, and what the installation answered. An operation that cannot be noted is not sent.
 
 In Modux Access:
 
@@ -45,7 +49,10 @@ modux.permissions.gateway.routes:
     contexts: [processes]
 ```
 
-The tests and the demo use tokens written by the class that the gateway uses, not a whole Modux Access with its sign-in.
+3. Give that gateway a client of its own in Keycloak (public, with PKCE), whose redirect is `https://<console>/login/oauth2/code/modux`,
+   and an issuer of its own (`MODUX_PERMISSIONS_ISSUER`): the one that the console and the installations trust.
+
+The demo has no sign-in: it uses tokens written by the class that the gateway uses.
 
 ## Try it
 
@@ -68,9 +75,10 @@ console:
       topic: outbox
       url: https://billing.internal
   access:
-    jwk-set-uri: https://gateway.internal/.well-known/jwks.json
+    jwk-set-uri: https://gateway.internal/.well-known/permissions/jwks.json
     issuer: gateway
     audience: eventconductor                 # the default
+  keep-ended-for: 90d                        # optional: how long a process that ended stays in the list; without it, for ever
 ```
 
 The database, PostgreSQL, with `DB_URL`, `DB_USERNAME` and `DB_PASSWORD`. `kafka:` inside an installation takes any property of
@@ -89,8 +97,11 @@ The clocks of an installation write its dates, which are shown as they come: kee
 
 - Processes that ended before the console was started are listed only if the topic still has them. `process-index` is
   compacted and keeps the last change of every process; `outbox` only keeps what its retention says.
-- Rows are never removed. The table can be emptied and filled again from the topics with a new `group`; the `operation` table cannot, so back it up.
-- It operates processes one by one.
+- It operates at most 200 processes at once, the ones selected in the list; not all the ones that a search finds.
+
+With `keep-ended-for`, the completed, cancelled and compensated processes leave the list, not their installation; the ones in error stay.
+Their operations are still in the table, and in `/api/installations/<name>/processes/<id>/operations`.
+The list can be emptied and filled again from the topics with a new `group`. The `operation` table cannot, so back it up.
 
 ## Develop
 

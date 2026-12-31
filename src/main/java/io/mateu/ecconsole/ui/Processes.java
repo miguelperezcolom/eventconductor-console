@@ -55,6 +55,39 @@ public class Processes extends Crud<Object, Object, Object, Processes.Filters, P
         return new ListingData<>(new Page<>(request.searchText(), size, number, found.total(), found.rows().stream().map(Processes::row).toList()));
     }
 
+    @ListToolbarButton(rowsSelectedRequired = true) @Label("Pause")
+    public Object pause(List<Row> selectedRows) { return ask("pause", selectedRows); }
+
+    @ListToolbarButton(rowsSelectedRequired = true) @Label("Resume")
+    public Object resume(List<Row> selectedRows) { return ask("resume", selectedRows); }
+
+    @ListToolbarButton(rowsSelectedRequired = true) @Label("Retry from failure")
+    public Object retry(List<Row> selectedRows) { return ask("retry", selectedRows); }
+
+    @ListToolbarButton(rowsSelectedRequired = true, confirmationRequired = true) @Label("Restart from the beginning")
+    public Object restart(List<Row> selectedRows) { return ask("restart", selectedRows); }
+
+    @ListToolbarButton(rowsSelectedRequired = true, confirmationRequired = true) @Label("Cancel")
+    @Action(confirmationRequired = true, rowsSelectedRequired = true, confirmationTitle = "Cancel processes", confirmationText = "Cancel processes", confirmationDenialText = "Keep running")
+    public Object cancel(List<Row> selectedRows) { return ask("cancel", selectedRows); }
+
+    /** The rows come from the browser: only their ids are used, and each one is checked again. */
+    private Message ask(String action, List<Row> rows) {
+        var targets = rows.stream().map(r -> r.id().split("\\.", 2)).filter(id -> id.length == 2).map(id -> new Console.Target(id[0], id[1])).toList();
+        var results = Refusals.told(() -> console.getObject().operate(Refusals.caller(), targets, action));
+        var refused = results.stream().filter(r -> Boolean.FALSE.equals(r.outcome().done())).toList();
+        var unknown = results.stream().filter(r -> r.outcome().done() == null).toList();
+        var text = new StringBuilder("Accepted: " + action + " of " + (results.size() - refused.size() - unknown.size()) + " of " + results.size() + ".");
+        if (!refused.isEmpty()) text.append(" Not done: ").append(refused.size()).append(". ").append(reasons(refused));
+        if (!unknown.isEmpty()) text.append(" No answer, may be done: ").append(unknown.size()).append(". ").append(reasons(unknown));
+        return refused.isEmpty() && unknown.isEmpty() ? Message.success(text.toString()) : Message.error(text.toString());
+    }
+
+    /** Each different reason once, the first three. */
+    private static String reasons(List<Console.Result> results) {
+        return String.join(" ", results.stream().map(r -> r.outcome().detail()).filter(Objects::nonNull).distinct().limit(3).toList());
+    }
+
     /** The installation of that name or, if there is none, those whose name contains it. */
     private Set<String> named(String text) {
         var mine = console.getObject().reach(Refusals.caller(), "view");
