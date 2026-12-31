@@ -81,6 +81,7 @@ class ConsoleTest {
         }
         r.add("console.installations.bookings.shards.s2", () -> "http://127.0.0.1:" + shard2.getAddress().getPort());
         r.add("console.installations.away.url", () -> "http://127.0.0.1:1"); r.add("console.installations.away.brokers", () -> "127.0.0.1:1");
+        r.add("console.installations.nameless.url", () -> "http://127.0.0.1:1"); r.add("console.installations.nameless.brokers", () -> "nobody.invalid:9092"); // does not resolve
     }
     @AfterAll static void down() { keys.stop(0); bookings.stop(0); shard2.stop(0); billing.stop(0); producer.close(); }
     @BeforeEach void clean() { ASKED.clear(); ANSWER.clear(); }
@@ -244,6 +245,17 @@ class ConsoleTest {
         for (int i = 0; i < 150 && !projection.states().stream().anyMatch(s -> s.installation().equals("bookings") && Long.valueOf(0).equals(s.behind())); i++) Thread.sleep(100);
         assertThat(projection.states()).anySatisfy(s -> { assertThat(s.installation()).isEqualTo("bookings"); assertThat(s.behind()).isZero(); })
             .anySatisfy(s -> { assertThat(s.installation()).isEqualTo("away"); assertThat(s.behind()).isNull(); });
+    }
+    @Test void aReaderThatCouldNotStartIsTriedAgain() throws Exception {
+        var kafka = new HashMap<>(Map.of("fetch.min.bytes", "wrong")); // as a name that does not resolve: the consumer cannot be made
+        var late = new ConsoleProperties.Installation(URI.create("http://127.0.0.1:1"), Map.of(), KAFKA.getBootstrapServers(), "idx-late", "late", kafka);
+        var reader = new Projection(new ConsoleProperties(Map.of("late", late), new ConsoleProperties.Access("http://x", "gateway", "eventconductor")), store, JSON);
+        send("late", "l1", change("l1", "LATE-1", "RUNNING", T0, null, "null"));
+        reader.start();
+        try {
+            kafka.clear(); reader.check(); reader.check();
+            until("late", "l1", "RUNNING");
+        } finally { reader.stop(); }
     }
     @Test void nobodyEntersWithoutATokenForThis() throws Exception {
         var all = Map.of("*", List.of("view"));

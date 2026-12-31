@@ -9,10 +9,16 @@
   </parent>
   <groupId>io.mateu.workflow</groupId>
   <artifactId>eventconductor-console</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>0.1.0</version>
   <name>EventConductor console</name>
   <description>One place to search and operate the processes of several EventConductor installations</description>
-  <properties><java.version>21</java.version><mateu.version>3.10.0</mateu.version></properties>
+  <properties><java.version>21</java.version><mateu.version>3.10.0</mateu.version>
+    <tomcat.version>11.0.30</tomcat.version></properties> <!-- CVE-2026-118028; until Spring Boot brings it -->
+  <dependencyManagement><dependencies>
+    <!-- they come with the Kafka client: CVE-2026-106451, and CVE-2026-108106, CVE-2026-93451 and CVE-2026-93452 -->
+    <dependency><groupId>at.yawk.lz4</groupId><artifactId>lz4-java</artifactId><version>1.11.4</version></dependency>
+    <dependency><groupId>org.xerial.snappy</groupId><artifactId>snappy-java</artifactId><version>1.1.10.13</version></dependency>
+  </dependencies></dependencyManagement>
   <dependencies>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-webmvc</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-jdbc</artifactId></dependency>

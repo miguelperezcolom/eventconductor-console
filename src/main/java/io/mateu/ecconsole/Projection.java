@@ -34,7 +34,7 @@ public class Projection implements SmartLifecycle {
     private final ConsoleProperties properties;
     private final ProcessStore store;
     private final JsonMapper json;
-    private final Map<String, ConcurrentMessageListenerContainer<String, String>> readers = new TreeMap<>();
+    private final Map<String, ConcurrentMessageListenerContainer<String, String>> readers = new ConcurrentHashMap<>();
     private final Map<String, Instant> applied = new ConcurrentHashMap<>();
     private final Map<String, State> states = new ConcurrentHashMap<>();
     private volatile boolean running;
@@ -46,26 +46,36 @@ public class Projection implements SmartLifecycle {
     }
 
     @Override public void start() {
-        properties.installations().forEach((name, it) -> {
-            var config = common(it);
-            config.put(ConsumerConfig.GROUP_ID_CONFIG, it.group());
-            config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
-            config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
-            config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed");
-            var container = new ContainerProperties(it.topic());
-            container.setMissingTopicsFatal(false);
-            container.setMessageListener((BatchMessageListener<String, String>) records -> apply(name, records));
-            var reader = new ConcurrentMessageListenerContainer<String, String>(
-                new DefaultKafkaConsumerFactory<>(config, new StringDeserializer(), new StringDeserializer()), container);
-            // the console's database is away: the batch is tried again until it is back, never given up
-            var again = new ExponentialBackOff(200, 2);
-            again.setMaxInterval(10_000);
-            reader.setCommonErrorHandler(new DefaultErrorHandler(again));
-            reader.setBeanName("projection-" + name);
-            readers.put(name, reader);
-            reader.start();
-        });
         running = true;
+        properties.installations().forEach(this::read);
+    }
+
+    /** Starts its reader if it has none. The name of its Kafka may not resolve yet: then {@link #check()} tries again, and the rest go on. */
+    private synchronized void read(String name, ConsoleProperties.Installation it) {
+        if (!running || readers.containsKey(name)) return;
+        var config = common(it);
+        config.put(ConsumerConfig.GROUP_ID_CONFIG, it.group());
+        config.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
+        config.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        config.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, "read_committed");
+        var container = new ContainerProperties(it.topic());
+        container.setMissingTopicsFatal(false);
+        container.setAuthExceptionRetryInterval(Duration.ofSeconds(10)); // without it, one refusal stops the reader for good
+        container.setMessageListener((BatchMessageListener<String, String>) records -> apply(name, records));
+        var reader = new ConcurrentMessageListenerContainer<String, String>(
+            new DefaultKafkaConsumerFactory<>(config, new StringDeserializer(), new StringDeserializer()), container);
+        // the console's database is away: the batch is tried again until it is back, never given up
+        var again = new ExponentialBackOff(200, 2);
+        again.setMaxInterval(10_000);
+        reader.setCommonErrorHandler(new DefaultErrorHandler(again));
+        reader.setBeanName("projection-" + name);
+        try {
+            reader.start();
+            readers.put(name, reader);
+        } catch (RuntimeException e) {
+            log.warn("{}: its changes cannot be read yet, it will be tried again: {}", name, (e.getCause() == null ? e : e.getCause()).toString());
+            reader.stop();
+        }
     }
 
     private void apply(String installation, List<ConsumerRecord<String, String>> records) {
@@ -98,6 +108,7 @@ public class Projection implements SmartLifecycle {
     void check() {
         try (var each = Executors.newVirtualThreadPerTaskExecutor()) {
             properties.installations().forEach((name, it) -> each.submit(() -> {
+                if (!readers.containsKey(name)) read(name, it);
                 Long behind = null;
                 try { behind = behind(it); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
@@ -141,6 +152,6 @@ public class Projection implements SmartLifecycle {
         return properties.installations().keySet().stream().map(n -> states.getOrDefault(n, new State(n, null, null))).toList();
     }
 
-    @Override public void stop() { running = false; readers.values().forEach(r -> r.stop()); readers.clear(); }
+    @Override public synchronized void stop() { running = false; readers.values().forEach(r -> r.stop()); readers.clear(); }
     @Override public boolean isRunning() { return running; }
 }
