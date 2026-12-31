@@ -59,6 +59,19 @@ The demo has no sign-in: it uses tokens written by the class that the gateway us
 With Java 21, Maven and Docker: `demo/demo.sh up`. It starts two real installations, one with two shards, and the console:
 <http://localhost:8101> as Ana, who only has `bookings`, and <http://localhost:8102> as an operator of everything. `demo/demo.sh down` removes it.
 
+## Install it
+
+The image, for amd64 and arm64, reads its settings from `/opt/app/config/application.yaml`:
+
+```bash
+docker run -p 8096:8096 -v "$PWD/config:/opt/app/config:ro" \
+  -e DB_URL=jdbc:postgresql://db.internal:5432/console -e DB_USERNAME=console -e DB_PASSWORD \
+  ghcr.io/miguelperezcolom/eventconductor-console:0.1.0
+```
+
+Or with Java 21, the jar of the [release](https://github.com/miguelperezcolom/eventconductor-console/releases), with `config/application.yaml` in the folder
+where it is started. It creates its tables. `/actuator/health` says whether it is up. People do not reach it directly, but through the gateway.
+
 ## Configure it
 
 ```yaml

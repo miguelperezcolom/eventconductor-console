@@ -1,0 +1,65 @@
+# A tag v<version> of main, with that version in the pom: the image, for amd64 and arm64, and a release with the jar.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions: {}
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write      # the release
+      packages: write      # the image
+      id-token: write      # the provenance of both
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: The tag is the version of the pom
+        run: |
+          V=$(mvn -q help:evaluate -Dexpression=project.version -DforceStdout)
+          [ "v$V" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME, pom $V"; exit 1; }
+          echo "V=$V" >> "$GITHUB_ENV"
+      - run: mvn -B -ntp verify
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+      - name: Build, start and scan, before anything is published
+        run: |
+          for a in amd64 arm64; do
+            docker buildx build --load --platform "linux/$a" --provenance=false -t "$IMAGE:$V-$a" .
+            trivy image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 --no-progress "$IMAGE:$V-$a"
+          done
+          demo/image.sh "$IMAGE:$V-amd64"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Push
+        id: push
+        run: |
+          docker push "$IMAGE:$V-amd64" && docker push "$IMAGE:$V-arm64"
+          docker buildx imagetools create -t "$IMAGE:$V" -t "$IMAGE:latest" "$IMAGE:$V-amd64" "$IMAGE:$V-arm64"
+          echo "digest=$(docker buildx imagetools inspect "$IMAGE:$V" --format '{{.Manifest.Digest}}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: target/eventconductor-console-*.jar
+      - run: gh release create "$GITHUB_REF_NAME" "target/eventconductor-console-$V.jar" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "notes/$V.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
