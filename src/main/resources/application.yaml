@@ -21,6 +21,6 @@ management:
 #       brokers: kafka-bookings:9092            # where it publishes the changes of its processes
 #       topic: process-index                    # the default; without shards and with workflow.projection.enabled, its outbox topic
 #   access:
-#     jwk-set-uri: https://gateway.internal/.well-known/jwks.json
+#     jwk-set-uri: https://gateway.internal/.well-known/permissions/jwks.json
 #     issuer: gateway
 #     audience: eventconductor

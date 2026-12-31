@@ -14,5 +14,5 @@ P=api/installations/bookings/processes/$mine; X=api/installations/billing/proces
 for i in $(seq 1 30); do curl -s "$A/api/processes?text=ORDER-1234" | grep -q '"status":"CANCELLED"' && s=1 && break; sleep 1; done; [ "$s" ] || fail "the list does not show it cancelled"
 [ "$(code -X POST $A/$P/cancel)" = 202 ] || [ "$(code -X POST $A/$P/pause)" = 409 ] || fail "no refusal"
 curl -s "$O/$X" | grep -q '"status":"RUNNING"' || fail "the other one was touched"
-curl -s "$A/$P/operations" | grep -q '"subject":"ana","action":"cancel","answer":202' || fail "not noted"
+curl -s "$A/$P/operations" | grep -q '"subject":"ana","person":"ana","action":"cancel","answer":202' || fail "not noted"
 echo "PASS demo"

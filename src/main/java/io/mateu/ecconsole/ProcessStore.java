@@ -124,6 +124,17 @@ public class ProcessStore {
             .params(installation, processId).query(Place.class).optional();
     }
 
+    /**
+     * Removes some of the processes that ended before a moment. One in error is not one of them: it waits for somebody.
+     * @return how many
+     */
+    int forgetEnded(LocalDateTime before, int most) {
+        return jdbc.sql("""
+            DELETE FROM process WHERE (installation, process_id) IN (SELECT installation, process_id FROM process
+                WHERE finished < :before AND status IN ('COMPLETED', 'CANCELLED', 'COMPENSATED') LIMIT :most)""")
+            .param("before", at(before)).param("most", most).update();
+    }
+
     private static Double number(String text) {
         try { return Double.valueOf(text); } catch (NumberFormatException e) { return null; }
     }

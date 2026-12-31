@@ -42,6 +42,7 @@ class ConsoleTest {
     @LocalServerPort int port;
     @Autowired JdbcClient jdbc;
     @Autowired Projection projection;
+    @Autowired ProcessStore store;
 
     static HttpServer server(String name) throws Exception {
         var s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -176,6 +177,41 @@ class ConsoleTest {
         assertThat(call("POST", "/installations/bookings/processes/unknown/cancel", ana).statusCode()).isEqualTo(404);
         assertThat(call("POST", "/installations/other/processes/x/cancel", token(Map.of("*", List.of("view", "cancel")))).statusCode()).isEqualTo(404);
     }
+    @Test void severalAtOnceEachWithItsAnswer() throws Exception {
+        for (var id : List.of("m1", "m2")) { send("bookings", id, change(id, id, "RUNNING", T0, null, "null")); until("bookings", id, "RUNNING"); }
+        send("billing", "m3", change("m3", "m3", "RUNNING", T0, null, "null")); until("billing", "m3", "RUNNING");
+        var ana = token(Map.of("ec:bookings", List.of("view", "cancel"), "ec:billing", List.of("view")));
+        var r = post("/operations/cancel", ana, "[" + target("bookings", "m1") + "," + target("billing", "m3") + "," + target("bookings", "none") + "," + target("bookings", "m2") + "," + target("bookings", "m1") + "]");
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
+        var each = JSON.readTree(r.body());
+        assertThat(each.valueStream().map(e -> e.path("processId").asString() + " " + e.path("outcome").path("status").asInt()).toList()).containsExactly("m1 202", "m3 403", "none 404", "m2 202");
+        assertThat(ASKED).hasSize(2).allMatch(a -> a.startsWith("bookings POST"));
+        assertThat(JSON.readTree(call("GET", "/installations/bookings/processes/m2/operations", ana).body()).get(0).path("person").asString()).isEqualTo("Ana");
+        assertThat(post("/operations/cancel", ana, "[{}]").statusCode()).isEqualTo(400);
+        assertThat(post("/operations/cancel", ana, "[" + String.join(",", Collections.nCopies(201, target("bookings", "m1"))) + "]").statusCode()).isEqualTo(400);
+        assertThat(post("/operations/delete", ana, "[]").statusCode()).isEqualTo(404);
+        assertThat(ASKED).hasSize(2);
+    }
+    static String target(String installation, String id) { return "{\"installation\":\"" + installation + "\",\"processId\":\"" + id + "\"}"; }
+    HttpResponse<String> post(String path, String token, String body) throws Exception {
+        return HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api" + path)).header("Authorization", "Bearer " + token)
+            .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+    @Test void onlyWhatEndedLongAgoIsForgotten() {
+        var now = LocalDateTime.now();
+        for (var p : List.of("r-old COMPLETED 40", "r-new COMPLETED 20", "r-error ERROR 40", "r-cancelled CANCELLED 40", "r-running RUNNING -")) {
+            var f = p.split(" ");
+            jdbc.sql("INSERT INTO process (installation, process_id, status, finished, occurred_at) VALUES ('ended', ?, ?, ?::timestamp, now())")
+                .params(f[0], f[1], f[2].equals("-") ? null : now.minusDays(Long.parseLong(f[2])).toString()).update();
+        }
+        jdbc.sql("INSERT INTO process_attribute VALUES ('ended', 'r-old', 'c', '1', null, null)").update();
+        new Retention(store, null).clean();
+        assertThat(left()).hasSize(5);
+        new Retention(store, Duration.ofDays(30)).clean();
+        assertThat(left()).containsExactlyInAnyOrder("r-new", "r-error", "r-running");
+        Assertions.assertThrows(IllegalArgumentException.class, () -> new Retention(store, Duration.ofHours(1)));
+    }
+    private List<String> left() { return jdbc.sql("SELECT process_id FROM process WHERE process_id LIKE 'r-%'").query(String.class).list(); }
     @Test void asksTheShardThatHoldsIt() throws Exception {
         send("bookings", "sh2", change("sh2", "S-2", "RUNNING", T0, "s2", "null")); until("bookings", "sh2", "RUNNING");
         var ana = token(Map.of("ec:bookings", List.of("view", "pause")));

@@ -52,7 +52,7 @@ public class ProcessPage implements VisibilitySupplier, TitleSupplier {
         var who = Refusals.caller();
         var console = this.console.getObject();
         operations = Refusals.told(() -> console.history(who, installation, processId)).stream()
-            .map(o -> new Operation(Processes.text(o.askedAt().atZoneSameInstant(java.time.ZoneId.systemDefault()).toLocalDateTime()), o.subject(), o.action(), o.detail() == null ? "No answer noted" : o.detail())).toList();
+            .map(o -> new Operation(Processes.text(o.askedAt().atZoneSameInstant(java.time.ZoneId.systemDefault()).toLocalDateTime()), o.person() == null ? o.subject() : o.person(), o.action(), o.detail() == null ? "No answer noted" : o.detail())).toList();
         var process = read("");
         if (process == null) {
             state = "";

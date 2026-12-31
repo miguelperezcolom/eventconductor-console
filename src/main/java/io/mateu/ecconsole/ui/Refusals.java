@@ -14,7 +14,7 @@ final class Refusals {
     static <T> T told(Supplier<T> what) {
         try { return what.get(); }
         catch (ResponseStatusException e) {
-            throw new UserFacingException(e.getStatusCode() == HttpStatus.FORBIDDEN ? "Not allowed" : "Not found", e.getReason() == null ? "No such process" : e.getReason());
+            throw new UserFacingException(e.getStatusCode() == HttpStatus.FORBIDDEN ? "Not allowed" : e.getStatusCode() == HttpStatus.BAD_REQUEST ? "Not done" : "Not found", e.getReason() == null ? "No such process" : e.getReason());
         }
     }
 
