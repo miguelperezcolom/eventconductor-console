@@ -131,7 +131,8 @@ public class ProcessStore {
     int forgetEnded(LocalDateTime before, int most) {
         return jdbc.sql("""
             DELETE FROM process WHERE (installation, process_id) IN (SELECT installation, process_id FROM process
-                WHERE finished < :before AND status IN ('COMPLETED', 'CANCELLED', 'COMPENSATED') LIMIT :most)""")
+                WHERE finished < :before AND status IN ('COMPLETED', 'CANCELLED', 'COMPENSATED') LIMIT :most)
+              AND finished < :before AND status IN ('COMPLETED', 'CANCELLED', 'COMPENSATED')""") // again: it may have been restarted meanwhile
             .param("before", at(before)).param("most", most).update();
     }
 

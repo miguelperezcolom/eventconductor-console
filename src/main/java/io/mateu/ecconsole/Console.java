@@ -69,7 +69,8 @@ public class Console {
     }
 
     public List<OperationLog.Entry> history(Authentication who, String installation, String processId) {
-        visible(who, installation, processId);
+        // also of one that is no longer in the list
+        if (!properties.installations().containsKey(installation) || !may(who, "view", installation)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No such process");
         return operations.of(installation, processId);
     }
 
@@ -96,11 +97,16 @@ public class Console {
     /** The same operation on several, each with its own check, its own note and its own answer: one that fails stops no other. */
     public List<Result> operate(Authentication who, List<Target> targets, String action) {
         if (targets.size() > MAX_TARGETS) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "At most " + MAX_TARGETS + " at once");
+        var expires = ((JwtAuthenticationToken) who).getToken().getExpiresAt();
+        var until = expires == null ? java.time.Instant.MAX : expires.minusSeconds(2); // later, the installation would refuse the token
         var turns = new java.util.concurrent.Semaphore(AT_ONCE);
         try (var each = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
             var asked = targets.stream().distinct().map(t -> each.submit(() -> {
                 turns.acquire();
-                try { return new Result(t.installation(), t.processId(), operate(who, t.installation(), t.processId(), action)); }
+                try {
+                    if (java.time.Instant.now().isAfter(until)) return new Result(t.installation(), t.processId(), new Outcome(false, null, "Not sent: the ones before took too long. Ask again."));
+                    return new Result(t.installation(), t.processId(), operate(who, t.installation(), t.processId(), action));
+                }
                 catch (ResponseStatusException e) { return new Result(t.installation(), t.processId(), new Outcome(false, e.getStatusCode().value(), e.getReason())); }
                 catch (RuntimeException e) { // the console's own fault, after or before sending it
                     log.warn("{} {}/{}", action, t.installation(), t.processId(), e);

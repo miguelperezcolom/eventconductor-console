@@ -49,6 +49,7 @@ class ConsoleTest {
         s.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         s.createContext("/", x -> {
             ASKED.add(name + " " + x.getRequestMethod() + " " + x.getRequestURI().getRawPath() + " " + x.getRequestHeaders().getFirst("Authorization"));
+            try { Thread.sleep(ANSWER.getOrDefault("slow", 0)); } catch (InterruptedException e) { return; }
             int status = ANSWER.getOrDefault(name, x.getRequestMethod().equals("GET") ? 200 : 202);
             if (status == 0) { x.close(); return; } // hangs up without answering
             reply(x, status, status == 409 ? "{\"detail\":\"It is COMPLETED\"}" : "{\"id\":\"p\",\"status\":\"RUNNING\"}");
@@ -192,12 +193,23 @@ class ConsoleTest {
         assertThat(post("/operations/delete", ana, "[]").statusCode()).isEqualTo(404);
         assertThat(ASKED).hasSize(2);
     }
+    @Test void whatDoesNotFitInTheLifeOfTheTokenIsNotSent() throws Exception {
+        for (int i = 0; i < 12; i++) send("bookings", "t" + i, change("t" + i, "t" + i, "RUNNING", T0, null, "null"));
+        until("bookings", "t11", "RUNNING"); for (int i = 0; i < 12; i++) until("bookings", "t" + i, "RUNNING");
+        ANSWER.put("slow", 3000);
+        var brief = new InternalTokens(KEYS, "gateway", Duration.ofSeconds(5), 6000).issue("user-ana", "Ana", "eventconductor", List.of(),
+            Map.of("processes", Map.of("v", 1, "*", PermissionBits.encode(CATALOG, List.of("view", "cancel")))), null);
+        var r = JSON.readTree(post("/operations/cancel", brief, "[" + String.join(",", java.util.stream.IntStream.range(0, 12).mapToObj(i -> target("bookings", "t" + i)).toList()) + "]").body());
+        assertThat(r.valueStream().filter(e -> e.path("outcome").path("status").asInt() == 202)).hasSize(8);
+        assertThat(r.valueStream().filter(e -> e.path("outcome").path("detail").asString().startsWith("Not sent"))).hasSize(4);
+        assertThat(ASKED).hasSize(8);
+    }
     static String target(String installation, String id) { return "{\"installation\":\"" + installation + "\",\"processId\":\"" + id + "\"}"; }
     HttpResponse<String> post(String path, String token, String body) throws Exception {
         return HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api" + path)).header("Authorization", "Bearer " + token)
             .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
     }
-    @Test void onlyWhatEndedLongAgoIsForgotten() {
+    @Test void onlyWhatEndedLongAgoIsForgotten() throws Exception {
         var now = LocalDateTime.now();
         for (var p : List.of("r-old COMPLETED 40", "r-new COMPLETED 20", "r-error ERROR 40", "r-cancelled CANCELLED 40", "r-running RUNNING -")) {
             var f = p.split(" ");
@@ -209,6 +221,9 @@ class ConsoleTest {
         assertThat(left()).hasSize(5);
         new Retention(store, Duration.ofDays(30)).clean();
         assertThat(left()).containsExactlyInAnyOrder("r-new", "r-error", "r-running");
+        jdbc.sql("INSERT INTO operation (subject, person, installation, process_id, action) VALUES ('user-ana', 'Ana', 'bookings', 'gone', 'cancel')").update();
+        assertThat(call("GET", "/installations/bookings/processes/gone/operations", token(Map.of("ec:bookings", List.of("view")))).body()).contains("user-ana");
+        assertThat(call("GET", "/installations/bookings/processes/gone/operations", token(Map.of("ec:billing", List.of("view")))).statusCode()).isEqualTo(404);
         Assertions.assertThrows(IllegalArgumentException.class, () -> new Retention(store, Duration.ofHours(1)));
     }
     private List<String> left() { return jdbc.sql("SELECT process_id FROM process WHERE process_id LIKE 'r-%'").query(String.class).list(); }

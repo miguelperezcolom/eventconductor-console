@@ -100,6 +100,7 @@ The clocks of an installation write its dates, which are shown as they come: kee
 - It operates at most 200 processes at once, the ones selected in the list; not all the ones that a search finds.
 
 With `keep-ended-for`, the completed, cancelled and compensated processes leave the list, not their installation; the ones in error stay.
+Their operations are still in the table, and in `/api/installations/<name>/processes/<id>/operations`.
 The list can be emptied and filled again from the topics with a new `group`. The `operation` table cannot, so back it up.
 
 ## Develop
