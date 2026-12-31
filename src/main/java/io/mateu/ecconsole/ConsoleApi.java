@@ -24,8 +24,9 @@ public class ConsoleApi {
                            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime from,
                            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime to,
                            @RequestParam(required = false) List<String> attribute,
+                           @RequestParam(required = false) String sort, @RequestParam(defaultValue = "false") boolean ascending,
                            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
-        return console.find(who, new ProcessStore.Search(text, installation, status, definition, from, to, attributes(attribute)), page, size);
+        return console.find(who, new ProcessStore.Search(text, installation, status, definition, from, to, attributes(attribute)), new ProcessStore.Sort(sort, ascending), page, size);
     }
 
     @GetMapping({"/installations/{installation}/processes/{id}", "/installations/{installation}/processes/{id}/{part:steps|logs}"})

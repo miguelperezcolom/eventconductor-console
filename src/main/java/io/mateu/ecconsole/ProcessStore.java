@@ -19,7 +19,15 @@ public class ProcessStore {
     public record Search(String text, Set<String> installations, Set<String> statuses, String definitionId,
                          LocalDateTime from, LocalDateTime to, Map<String, String> attributes) {}
 
-    public record Page(List<Row> rows, boolean more) {}
+    /** @param total how many there are, counted up to {@link #MAX_COUNT}: counting millions would be slower than the search */
+    public record Page(List<Row> rows, long total) {}
+
+    /** @param column of {@link #SORTABLE}; anything else sorts by the newest */
+    public record Sort(String column, boolean ascending) {}
+
+    static final int MAX_COUNT = 10_000;
+    static final Map<String, String> SORTABLE = Map.of("installation", "p.installation", "businessKey", "p.business_key", "name", "p.name",
+        "status", "p.status", "completion", "p.completion", "shard", "p.shard_id", "created", "p.created", "finished", "p.finished");
 
     private final JdbcClient jdbc;
 
@@ -59,12 +67,12 @@ public class ProcessStore {
     /**
      * @param reach the installations the caller may see: always applied, whatever is asked for
      */
-    public Page find(Search search, Set<String> reach, int page, int size) {
+    public Page find(Search search, Set<String> reach, Sort sort, int page, int size) {
         var where = new ArrayList<String>();
         var params = new HashMap<String, Object>();
         var installations = new TreeSet<>(reach);
         if (search.installations() != null && !search.installations().isEmpty()) installations.retainAll(search.installations());
-        if (installations.isEmpty()) return new Page(List.of(), false);
+        if (installations.isEmpty()) return new Page(List.of(), 0);
         where.add("p.installation IN (:installations)");
         params.put("installations", installations);
         if (search.text() != null && !search.text().isBlank()) {
@@ -95,17 +103,25 @@ public class ProcessStore {
             if (number != null) params.put("ad" + n, number);
         }
         size = Math.clamp(size, 1, MAX_PAGE);
-        params.put("limit", size + 1); // one more tells whether there is another page, without counting them all
+        params.put("limit", size);
         params.put("offset", (long) Math.max(page, 0) * size);
+        var from = " FROM process p WHERE " + String.join(" AND ", where);
+        var column = sort == null || sort.column() == null ? null : SORTABLE.get(sort.column());
+        var order = column == null ? "p.created DESC NULLS LAST" : column + (sort.ascending() ? " ASC" : " DESC") + " NULLS LAST";
         var rows = jdbc.sql("SELECT installation, process_id, business_key, name, definition_id, definition_version, status, completion,"
-                + " shard_id, created, started, finished FROM process p WHERE " + String.join(" AND ", where)
-                + " ORDER BY p.created DESC NULLS LAST, p.installation, p.process_id LIMIT :limit OFFSET :offset")
+                + " shard_id, created, started, finished" + from
+                + " ORDER BY " + order + ", p.installation, p.process_id LIMIT :limit OFFSET :offset")
             .params(params).query(Row.class).list();
-        return rows.size() > size ? new Page(List.copyOf(rows.subList(0, size)), true) : new Page(rows, false);
+        params.put("most", MAX_COUNT);
+        return new Page(rows, jdbc.sql("SELECT count(*) FROM (SELECT 1" + from + " LIMIT :most) found").params(params).query(Long.class).single());
     }
 
-    boolean exists(String installation, String processId) {
-        return jdbc.sql("SELECT count(*) FROM process WHERE installation = ? AND process_id = ?").params(installation, processId).query(Integer.class).single() > 0;
+    /** Where a process is; {@code shard} is null when its installation has none. */
+    public record Place(String installation, String processId, String shard) {}
+
+    Optional<Place> place(String installation, String processId) {
+        return jdbc.sql("SELECT installation, process_id, shard_id AS shard FROM process WHERE installation = ? AND process_id = ?")
+            .params(installation, processId).query(Place.class).optional();
     }
 
     private static Double number(String text) {

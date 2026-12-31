@@ -1,0 +1,7 @@
+id: slow
+name: Slow
+version: 1
+steps:
+  - { id: start, type: START, name: Start }
+  - { id: wait, type: TIMER, name: Wait, duration: PT10M, preconditionStepId: start }
+  - { id: end, type: END, name: End, preconditionStepId: wait }

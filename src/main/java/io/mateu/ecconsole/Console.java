@@ -49,8 +49,8 @@ public class Console {
         return permissions.has(who, "processes", action, "ec:" + installation);
     }
 
-    public ProcessStore.Page find(Authentication who, ProcessStore.Search search, int page, int size) {
-        return store.find(search, reach(who, "view"), page, size);
+    public ProcessStore.Page find(Authentication who, ProcessStore.Search search, ProcessStore.Sort sort, int page, int size) {
+        return store.find(search, reach(who, "view"), sort, page, size);
     }
 
     public List<Projection.State> states(Authentication who) {
@@ -60,9 +60,9 @@ public class Console {
 
     /** The process as its installation has it now: {@code part} is empty, {@code steps} or {@code logs}. */
     public Installations.Answer read(Authentication who, String installation, String processId, String part) {
-        visible(who, installation, processId);
+        var place = visible(who, installation, processId);
         if (!PARTS.contains(part)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        return installations.get(installation, processId, part, token(who));
+        return installations.get(place, part, token(who));
     }
 
     public List<OperationLog.Entry> history(Authentication who, String installation, String processId) {
@@ -72,11 +72,11 @@ public class Console {
 
     public Outcome operate(Authentication who, String installation, String processId, String action) {
         if (!ACTIONS.contains(action)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        visible(who, installation, processId);
+        var place = visible(who, installation, processId);
         if (!may(who, action, installation))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You may not " + action + " processes of " + installation);
         long id = operations.asked(who.getName(), installation, processId, action);
-        var answer = installations.post(installation, processId, action, token(who));
+        var answer = installations.post(place, action, token(who));
         var outcome = answer.status() != null ? new Outcome(answer.ok(), answer.status(), answer.ok() ? "Accepted by " + installation : reason(answer))
             : answer.sent() ? new Outcome(null, null, installation + " did not answer: it may have done it. Look at the process before asking again.")
             : new Outcome(false, null, installation + " cannot be reached: nothing was done.");
@@ -85,9 +85,10 @@ public class Console {
     }
 
     /** One that is not in the list, or that the caller may not see, does not exist for them. */
-    private void visible(Authentication who, String installation, String processId) {
-        if (!properties.installations().containsKey(installation) || !may(who, "view", installation) || !store.exists(installation, processId))
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No such process");
+    private ProcessStore.Place visible(Authentication who, String installation, String processId) {
+        var place = properties.installations().containsKey(installation) && may(who, "view", installation)
+            ? store.place(installation, processId) : Optional.<ProcessStore.Place>empty();
+        return place.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No such process"));
     }
 
     private String reason(Installations.Answer answer) {

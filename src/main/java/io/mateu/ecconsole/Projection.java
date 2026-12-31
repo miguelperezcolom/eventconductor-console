@@ -73,9 +73,12 @@ public class Projection implements SmartLifecycle {
         for (var record : records) {
             if (record.value() == null) continue; // a deletion mark of the compacted topic
             try {
-                var change = json.readValue(record.value().replace("\\u0000", ""), StatusChange.class); // PostgreSQL cannot hold it
+                var event = json.readTree(record.value().replace("\\u0000", "")); // PostgreSQL cannot hold it
+                // an installation without shards publishes them in its outbox topic, among its other events
+                if (event.path("type").isString() && !StatusChange.TYPE.equals(event.path("type").asString())) continue;
+                var change = json.treeToValue(event, StatusChange.class);
                 if (change != null && change.usable()) changes.add(change);
-                else log.warn("{}: {}-{}@{} is not a change of a process, skipped", installation, record.topic(), record.partition(), record.offset());
+                else log.warn("{}: {}-{}@{} is not an event, skipped", installation, record.topic(), record.partition(), record.offset());
             } catch (JacksonException e) {
                 log.warn("{}: {}-{}@{} cannot be read, skipped", installation, record.topic(), record.partition(), record.offset());
             }
@@ -98,6 +101,10 @@ public class Projection implements SmartLifecycle {
                 Long behind = null;
                 try { behind = behind(it); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                catch (ExecutionException e) {
+                    if (e.getCause() instanceof org.apache.kafka.common.errors.UnknownTopicOrPartitionException) behind = 0L; // nothing published yet
+                    else log.warn("{}: its Kafka does not answer: {}", name, e.getCause().toString());
+                }
                 catch (Exception e) { log.warn("{}: its Kafka does not answer: {}", name, e.toString()); }
                 states.put(name, new State(name, behind, applied.get(name)));
             }));

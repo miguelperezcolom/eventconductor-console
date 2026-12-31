@@ -36,7 +36,7 @@ class ConsoleTest {
     static final Map<String, Integer> ANSWER = new ConcurrentHashMap<>();
     static final HttpClient HTTP = HttpClient.newHttpClient();
     static final JsonMapper JSON = JsonMapper.builder().build();
-    static HttpServer keys, bookings, billing;
+    static HttpServer keys, bookings, shard2, billing;
     static KafkaProducer<String, String> producer;
 
     @LocalServerPort int port;
@@ -66,7 +66,7 @@ class ConsoleTest {
         keys = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var jwks = com.nimbusds.jose.util.JSONObjectUtils.toJSONString(KEYS.jwks());
         keys.createContext("/", x -> reply(x, 200, jwks)); keys.start();
-        bookings = server("bookings"); billing = server("billing");
+        bookings = server("bookings"); shard2 = server("bookings-s2"); billing = server("billing");
         producer = new KafkaProducer<>(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()), new StringSerializer(), new StringSerializer());
         for (var t : List.of("idx-bookings", "idx-billing")) producer.send(new ProducerRecord<>(t, "x", null)).get(); // creates it
         r.add("spring.datasource.url", DB::getJdbcUrl); r.add("spring.datasource.username", DB::getUsername); r.add("spring.datasource.password", DB::getPassword);
@@ -77,9 +77,10 @@ class ConsoleTest {
             r.add("console.installations." + e.getKey() + ".brokers", KAFKA::getBootstrapServers);
             r.add("console.installations." + e.getKey() + ".topic", () -> "idx-" + e.getKey());
         }
+        r.add("console.installations.bookings.shards.s2", () -> "http://127.0.0.1:" + shard2.getAddress().getPort());
         r.add("console.installations.away.url", () -> "http://127.0.0.1:1"); r.add("console.installations.away.brokers", () -> "127.0.0.1:1");
     }
-    @AfterAll static void down() { keys.stop(0); bookings.stop(0); billing.stop(0); producer.close(); }
+    @AfterAll static void down() { keys.stop(0); bookings.stop(0); shard2.stop(0); billing.stop(0); producer.close(); }
     @BeforeEach void clean() { ASKED.clear(); ANSWER.clear(); }
 
     static String change(String id, String key, String status, LocalDateTime at, String shard, String attributes) {
@@ -137,12 +138,15 @@ class ConsoleTest {
         assertThat(found("text=F%25", all)).as("% is a letter, not a wildcard").isEmpty();
         assertThat(found("text=F-&from=2027-01-01T00:00:00", all)).isEmpty();
         assertThat(found("text=F-&size=1&page=1", all)).hasSize(1);
-        assertThat(JSON.readTree(call("GET", "/processes?text=F-&size=1", all).body()).path("more").asBoolean()).isTrue();
+        assertThat(JSON.readTree(call("GET", "/processes?text=F-&size=1", all).body()).path("total").asInt()).isEqualTo(2);
+        assertThat(found("text=F-&sort=businessKey&ascending=true", all)).containsExactly("bookings/f1", "bookings/f2");
+        assertThat(found("text=F-&sort=businessKey", all)).containsExactly("bookings/f2", "bookings/f1");
+        assertThat(found("text=F-&sort=1;drop", all)).hasSize(2);
         assertThat(call("GET", "/processes?attribute=customer", all).statusCode()).isEqualTo(400);
     }
     @Test void lateRepeatedAndUnreadableEventsDoNotSpoilTheList() throws Exception {
         send("bookings", "o", change("o", "O-1", "COMPLETED", T0.plusSeconds(9), null, "[{\"name\":\"c\",\"keyword\":\"1\"}]")); until("bookings", "o", "COMPLETED");
-        send("bookings", "o", "not json"); send("bookings", "o", "null"); send("bookings", "o", "{\"type\":\"another\"}"); send("bookings", "o", null);
+        send("bookings", "o", "not json"); send("bookings", "o", "null"); send("bookings", "o", "{\"type\":\"another\",\"status\":{\"x\":1}}"); send("bookings", "o", null);
         send("bookings", "o", change("o", "O-1", "RUNNING", T0.plusSeconds(3), null, "[]")); // older
         send("bookings", "o", change("o", "O-1", "COMPLETED", T0.plusSeconds(9), null, "[]")); // repeated
         send("bookings", "nul", change("nul", "a\\u0000b", "RUNNING", T0, null, "null")); until("bookings", "nul", "RUNNING");
@@ -169,6 +173,13 @@ class ConsoleTest {
         assertThat(history.get(0).path("answer").isNull()).isTrue(); assertThat(history.get(1).path("answer").asInt()).isEqualTo(409); assertThat(history.get(2).path("answer").asInt()).isEqualTo(202);
         assertThat(call("POST", "/installations/bookings/processes/unknown/cancel", ana).statusCode()).isEqualTo(404);
         assertThat(call("POST", "/installations/other/processes/x/cancel", token(Map.of("*", List.of("view", "cancel")))).statusCode()).isEqualTo(404);
+    }
+    @Test void asksTheShardThatHoldsIt() throws Exception {
+        send("bookings", "sh2", change("sh2", "S-2", "RUNNING", T0, "s2", "null")); until("bookings", "sh2", "RUNNING");
+        var ana = token(Map.of("ec:bookings", List.of("view", "pause")));
+        assertThat(call("GET", "/installations/bookings/processes/sh2/steps", ana).statusCode()).isEqualTo(200);
+        assertThat(call("POST", "/installations/bookings/processes/sh2/pause", ana).statusCode()).isEqualTo(202);
+        assertThat(ASKED).hasSize(2).allMatch(a -> a.startsWith("bookings-s2 "));
     }
     @Test void oneAwayIsSaidAndDoesNotStopTheRest() throws Exception {
         jdbc.sql("INSERT INTO process (installation, process_id, status, occurred_at) VALUES ('away','a1','RUNNING',now()) ON CONFLICT DO NOTHING").update();

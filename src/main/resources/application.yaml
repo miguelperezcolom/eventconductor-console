@@ -7,6 +7,7 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/console}
     username: ${DB_USERNAME:console}
     password: ${DB_PASSWORD:}
+  jdbc.template.query-timeout: 15s
 management:
   endpoints.web.exposure.include: health,prometheus
   endpoint.health.probes.enabled: true
@@ -15,8 +16,10 @@ management:
 #   installations:
 #     bookings:
 #       url: https://ec-bookings.internal       # its REST API
+#       shards:                                 # with shards, the address of each one
+#         s1: https://ec-bookings-s1.internal
 #       brokers: kafka-bookings:9092            # where it publishes the changes of its processes
-#       topic: process-index                    # optional
+#       topic: process-index                    # the default; without shards and with workflow.projection.enabled, its outbox topic
 #   access:
 #     jwk-set-uri: https://gateway.internal/.well-known/jwks.json
 #     issuer: gateway
