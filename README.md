@@ -32,6 +32,21 @@ EventConductor know roles but not these permissions, so for now that needs an ap
 
 The console notes who asked for each operation, when, and what the installation answered. An operation that cannot be noted is not sent.
 
+In Modux Access:
+
+1. Publish the [catalog of permissions](src/main/resources/permissions.json) as `processes` (`PUT /v1/catalogs/processes`), so that they can be granted.
+2. Give the console a host of its own in the gateway, and its route this audience and these permissions. In a gateway made with the
+   [permissions library](https://github.com/miguelperezcolom/modux-access/tree/main/permissions) for servlets:
+
+```yaml
+modux.permissions.gateway.routes:
+  - path: /**
+    audience: eventconductor
+    contexts: [processes]
+```
+
+The tests and the demo use tokens written by the class that the gateway uses, not a whole Modux Access with its sign-in.
+
 ## Try it
 
 With Java 21, Maven and Docker: `demo/demo.sh up`. It starts two real installations, one with two shards, and the console:
