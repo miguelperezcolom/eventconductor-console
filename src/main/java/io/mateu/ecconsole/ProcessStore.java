@@ -1,0 +1,116 @@
+package io.mateu.ecconsole;
+
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.util.*;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+
+/** The list: written from the events, read by the searches. */
+@Repository
+public class ProcessStore {
+    public static final int MAX_PAGE = 200;
+
+    public record Row(String installation, String processId, String businessKey, String name, String definitionId, int definitionVersion,
+                      String status, int completion, String shardId, LocalDateTime created, LocalDateTime started, LocalDateTime finished) {}
+
+    /** What to look for; null or empty: any. {@code text} is the start of a business key, or part of a name. */
+    public record Search(String text, Set<String> installations, Set<String> statuses, String definitionId,
+                         LocalDateTime from, LocalDateTime to, Map<String, String> attributes) {}
+
+    public record Page(List<Row> rows, boolean more) {}
+
+    private final JdbcClient jdbc;
+
+    ProcessStore(JdbcClient jdbc) { this.jdbc = jdbc; }
+
+    /** Applies the changes in order; one that is not newer than what the row holds changes nothing. */
+    @Transactional
+    public void apply(String installation, List<StatusChange> changes) {
+        for (var e : changes) {
+            int written = jdbc.sql("""
+                INSERT INTO process AS p (installation, process_id, business_key, name, definition_id, definition_version, status,
+                    completion, shard_id, created, started, finished, occurred_at)
+                VALUES (:installation, :id, :key, :name, :definition, :version, :status, :completion, :shard, :created, :started, :finished, :at)
+                ON CONFLICT (installation, process_id) DO UPDATE SET business_key = excluded.business_key,
+                    name = coalesce(excluded.name, p.name), definition_id = excluded.definition_id,
+                    definition_version = excluded.definition_version, status = excluded.status, completion = excluded.completion,
+                    shard_id = excluded.shard_id, created = excluded.created, started = excluded.started,
+                    finished = excluded.finished, occurred_at = excluded.occurred_at
+                WHERE p.occurred_at < excluded.occurred_at""")
+                .param("installation", installation).param("id", e.processId()).param("key", e.businessKey()).param("name", e.name())
+                .param("definition", e.workflowDefinitionId()).param("version", e.workflowDefinitionVersion()).param("status", e.status())
+                .param("completion", e.completionPercentage()).param("shard", e.shardId()).param("created", at(e.created()), java.sql.Types.TIMESTAMP)
+                .param("started", at(e.started()), java.sql.Types.TIMESTAMP).param("finished", at(e.finished()), java.sql.Types.TIMESTAMP)
+                .param("at", at(e.occurredAt())).update();
+            if (written == 1 && e.searchAttributes() != null) attributes(installation, e); // null: the event says nothing about them
+        }
+    }
+
+    private void attributes(String installation, StatusChange e) {
+        jdbc.sql("DELETE FROM process_attribute WHERE installation = ? AND process_id = ?").params(installation, e.processId()).update();
+        for (var a : e.searchAttributes())
+            jdbc.sql("INSERT INTO process_attribute VALUES (:i, :p, :name, :text, :number, :date)")
+                .param("i", installation).param("p", e.processId()).param("name", a.name()).param("text", a.keyword())
+                .param("number", a.number(), java.sql.Types.DOUBLE).param("date", at(a.date()), java.sql.Types.TIMESTAMP).update();
+    }
+
+    /**
+     * @param reach the installations the caller may see: always applied, whatever is asked for
+     */
+    public Page find(Search search, Set<String> reach, int page, int size) {
+        var where = new ArrayList<String>();
+        var params = new HashMap<String, Object>();
+        var installations = new TreeSet<>(reach);
+        if (search.installations() != null && !search.installations().isEmpty()) installations.retainAll(search.installations());
+        if (installations.isEmpty()) return new Page(List.of(), false);
+        where.add("p.installation IN (:installations)");
+        params.put("installations", installations);
+        if (search.text() != null && !search.text().isBlank()) {
+            var text = search.text().strip().toLowerCase(Locale.ROOT).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+            where.add("(lower(p.business_key) LIKE :start OR lower(p.name) LIKE :part OR p.process_id = :exact)");
+            params.put("start", text + "%");
+            params.put("part", "%" + text + "%");
+            params.put("exact", search.text().strip());
+        }
+        if (search.statuses() != null && !search.statuses().isEmpty()) {
+            where.add("p.status IN (:statuses)");
+            params.put("statuses", search.statuses());
+        }
+        if (search.definitionId() != null && !search.definitionId().isBlank()) {
+            where.add("p.definition_id = :definition");
+            params.put("definition", search.definitionId());
+        }
+        if (search.from() != null) { where.add("p.created >= :from"); params.put("from", at(search.from())); }
+        if (search.to() != null) { where.add("p.created <= :to"); params.put("to", at(search.to())); }
+        int n = 0;
+        for (var a : (search.attributes() == null ? Map.<String, String>of() : search.attributes()).entrySet()) {
+            n++;
+            var number = number(a.getValue());
+            where.add("EXISTS (SELECT 1 FROM process_attribute a WHERE a.installation = p.installation AND a.process_id = p.process_id"
+                + " AND a.name = :an" + n + " AND (a.text_value = :av" + n + (number == null ? "" : " OR a.number_value = :ad" + n) + "))");
+            params.put("an" + n, a.getKey());
+            params.put("av" + n, a.getValue());
+            if (number != null) params.put("ad" + n, number);
+        }
+        size = Math.clamp(size, 1, MAX_PAGE);
+        params.put("limit", size + 1); // one more tells whether there is another page, without counting them all
+        params.put("offset", (long) Math.max(page, 0) * size);
+        var rows = jdbc.sql("SELECT installation, process_id, business_key, name, definition_id, definition_version, status, completion,"
+                + " shard_id, created, started, finished FROM process p WHERE " + String.join(" AND ", where)
+                + " ORDER BY p.created DESC NULLS LAST, p.installation, p.process_id LIMIT :limit OFFSET :offset")
+            .params(params).query(Row.class).list();
+        return rows.size() > size ? new Page(List.copyOf(rows.subList(0, size)), true) : new Page(rows, false);
+    }
+
+    boolean exists(String installation, String processId) {
+        return jdbc.sql("SELECT count(*) FROM process WHERE installation = ? AND process_id = ?").params(installation, processId).query(Integer.class).single() > 0;
+    }
+
+    private static Double number(String text) {
+        try { return Double.valueOf(text); } catch (NumberFormatException e) { return null; }
+    }
+
+    private static Timestamp at(LocalDateTime moment) { return moment == null ? null : Timestamp.valueOf(moment); }
+}

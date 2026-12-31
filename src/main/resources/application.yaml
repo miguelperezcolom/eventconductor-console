@@ -1,0 +1,23 @@
+server:
+  port: ${SERVER_PORT:8096}
+spring:
+  application:
+    name: eventconductor-console
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/console}
+    username: ${DB_USERNAME:console}
+    password: ${DB_PASSWORD:}
+management:
+  endpoints.web.exposure.include: health,prometheus
+  endpoint.health.probes.enabled: true
+# The installations it covers, by name. The name is also the scope of the permissions: ec:<name>.
+# console:
+#   installations:
+#     bookings:
+#       url: https://ec-bookings.internal       # its REST API
+#       brokers: kafka-bookings:9092            # where it publishes the changes of its processes
+#       topic: process-index                    # optional
+#   access:
+#     jwk-set-uri: https://gateway.internal/.well-known/jwks.json
+#     issuer: gateway
+#     audience: eventconductor

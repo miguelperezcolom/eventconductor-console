@@ -1,0 +1,34 @@
+package io.mateu.ecconsole;
+
+import java.net.URI;
+import java.util.Map;
+import java.util.TreeMap;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
+
+/** The installations this console covers, and whose tokens it accepts. */
+@ConfigurationProperties("console")
+public record ConsoleProperties(Map<String, Installation> installations, Access access) {
+
+    /**
+     * @param url     its REST API
+     * @param brokers the Kafka where it publishes {@code ProcessStatusChanged}
+     * @param group   the consumer group: a new one reads the topic from the start, which rebuilds the list
+     */
+    public record Installation(URI url, String brokers, @DefaultValue("process-index") String topic,
+                               @DefaultValue("eventconductor-console") String group, @DefaultValue Map<String, String> kafka) {}
+
+    public record Access(String jwkSetUri, String issuer, @DefaultValue("eventconductor") String audience) {}
+
+    public ConsoleProperties {
+        installations = installations == null ? Map.of() : new TreeMap<>(installations);
+        installations.forEach((name, it) -> {
+            if (!name.matches("[a-z0-9_-]{1,63}")) // what a scope of Modux Access can hold
+                throw new IllegalArgumentException("The installation '" + name + "' needs a name of lower-case letters, digits, - and _");
+            if (it.url() == null || it.brokers() == null || it.brokers().isBlank())
+                throw new IllegalArgumentException("The installation '" + name + "' needs a url and its brokers");
+        });
+        if (access == null || access.jwkSetUri() == null || access.issuer() == null)
+            throw new IllegalArgumentException("console.access.jwk-set-uri and console.access.issuer are needed: nobody enters without a token");
+    }
+}

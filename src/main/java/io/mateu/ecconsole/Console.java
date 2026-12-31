@@ -1,0 +1,103 @@
+package io.mateu.ecconsole;
+
+import io.mateu.modux.permissions.PermissionCheck;
+import java.util.*;
+import java.util.stream.Collectors;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/** What a person can do here. Every door, the screens and the API, goes through it. */
+@Service
+public class Console {
+    public static final Set<String> ACTIONS = Set.of("cancel", "pause", "resume", "retry", "restart");
+    static final Set<String> PARTS = Set.of("", "steps", "logs");
+
+    /** @param done whether the installation accepted it; null: it did not answer and may have got it */
+    public record Outcome(Boolean done, Integer status, String detail) {}
+
+    private final ConsoleProperties properties;
+    private final PermissionCheck permissions;
+    private final ProcessStore store;
+    private final Installations installations;
+    private final OperationLog operations;
+    private final Projection projection;
+    private final JsonMapper json;
+
+    Console(ConsoleProperties properties, PermissionCheck permissions, ProcessStore store, Installations installations,
+            OperationLog operations, Projection projection, JsonMapper json) {
+        this.properties = properties;
+        this.permissions = permissions;
+        this.store = store;
+        this.installations = installations;
+        this.operations = operations;
+        this.projection = projection;
+        this.json = json;
+    }
+
+    /** The installations where the caller may do this. */
+    public Set<String> reach(Authentication who, String action) {
+        return properties.installations().keySet().stream().filter(name -> may(who, action, name)).collect(Collectors.toCollection(TreeSet::new));
+    }
+
+    private boolean may(Authentication who, String action, String installation) {
+        return permissions.has(who, "processes", action, "ec:" + installation);
+    }
+
+    public ProcessStore.Page find(Authentication who, ProcessStore.Search search, int page, int size) {
+        return store.find(search, reach(who, "view"), page, size);
+    }
+
+    public List<Projection.State> states(Authentication who) {
+        var mine = reach(who, "view");
+        return projection.states().stream().filter(s -> mine.contains(s.installation())).toList();
+    }
+
+    /** The process as its installation has it now: {@code part} is empty, {@code steps} or {@code logs}. */
+    public Installations.Answer read(Authentication who, String installation, String processId, String part) {
+        visible(who, installation, processId);
+        if (!PARTS.contains(part)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        return installations.get(installation, processId, part, token(who));
+    }
+
+    public List<OperationLog.Entry> history(Authentication who, String installation, String processId) {
+        visible(who, installation, processId);
+        return operations.of(installation, processId);
+    }
+
+    public Outcome operate(Authentication who, String installation, String processId, String action) {
+        if (!ACTIONS.contains(action)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        visible(who, installation, processId);
+        if (!may(who, action, installation))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You may not " + action + " processes of " + installation);
+        long id = operations.asked(who.getName(), installation, processId, action);
+        var answer = installations.post(installation, processId, action, token(who));
+        var outcome = answer.status() != null ? new Outcome(answer.ok(), answer.status(), answer.ok() ? "Accepted by " + installation : reason(answer))
+            : answer.sent() ? new Outcome(null, null, installation + " did not answer: it may have done it. Look at the process before asking again.")
+            : new Outcome(false, null, installation + " cannot be reached: nothing was done.");
+        operations.answered(id, outcome.status(), outcome.detail());
+        return outcome;
+    }
+
+    /** One that is not in the list, or that the caller may not see, does not exist for them. */
+    private void visible(Authentication who, String installation, String processId) {
+        if (!properties.installations().containsKey(installation) || !may(who, "view", installation) || !store.exists(installation, processId))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "No such process");
+    }
+
+    private String reason(Installations.Answer answer) {
+        try {
+            JsonNode problem = json.readTree(answer.body());
+            for (var field : List.of("detail", "message", "title"))
+                if (problem.path(field).isString() && !problem.path(field).asString().isBlank()) return problem.path(field).asString();
+        } catch (JacksonException | IllegalArgumentException e) { /* not a problem document */ }
+        return "Refused with HTTP " + answer.status();
+    }
+
+    private static String token(Authentication who) { return ((JwtAuthenticationToken) who).getToken().getTokenValue(); }
+}
